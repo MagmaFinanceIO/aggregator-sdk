@@ -1,6 +1,6 @@
 import type { TransactionArgument } from "@mysten/sui/transactions"
 import Decimal from "decimal.js"
-import { TypesErrorCode } from "../errors"
+import { AggregatorError, TypesErrorCode } from "../errors"
 
 /**
  * Represents a SUI address, which is a string.
@@ -131,7 +131,7 @@ export const getDefaultSuiInputType = (value: any): SuiInputTypes => {
   if (typeof value === "boolean") {
     return "bool"
   }
-  throw new AggregateError(
+  throw new AggregatorError(
     `Unknown type for value: ${value}`,
     TypesErrorCode.InvalidType,
   )

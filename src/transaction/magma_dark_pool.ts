@@ -15,7 +15,16 @@ export class MagmaDarkPool implements Dex {
   private published_at: string
 
   constructor(env: Env, published_at?: string) {
-    this.published_at = published_at ?? (env === Env.Mainnet ? "0x56f72145f18db9709dc328f3e016d84cb775877527d1b3da2d8e740d60537795" : "")
+    this.published_at =
+      published_at ??
+      (env === Env.Mainnet
+        ? "0x56f72145f18db9709dc328f3e016d84cb775877527d1b3da2d8e740d60537795"
+        : "")
+    if (!this.published_at) {
+      throw new Error(
+        "MagmaDarkPool requires `magmaDarkPool` package ID to be configured for non-mainnet environments",
+      )
+    }
   }
 
   async swap(
@@ -32,7 +41,7 @@ export class MagmaDarkPool implements Dex {
 
     const args = [
       txb.object(path.id),
-      txb.pure.u64(path.amountIn),
+      txb.pure.u64(String(path.amountIn)),
       inputCoin,
       txb.object(CLOCK_ADDRESS),
     ]

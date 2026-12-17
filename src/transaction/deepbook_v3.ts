@@ -4,7 +4,7 @@ import {
   TransactionObjectArgument,
 } from "@mysten/sui/transactions"
 import { AggregatorClient, CLOCK_ADDRESS, Dex, Env, Path } from ".."
-import { mintZeroCoin } from "~/utils/coin"
+import { mintZeroCoin } from "../utils/coin"
 
 export type CetusFlashSwapResult = {
   targetCoin: TransactionObjectArgument
