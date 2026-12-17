@@ -1,6 +1,6 @@
 import BN from "bn.js"
 import Decimal from "decimal.js"
-import { completionCoin } from "~/utils/coin"
+import { completionCoin } from "./utils/coin"
 import { ZERO } from "./const"
 import {
   AggregatorServerErrorCode,
@@ -33,8 +33,9 @@ export type ExtendedDetails = {
   aftermathLpSupplyType?: string
   turbosFeeType?: string
   afterSqrtPrice?: string
-  deepbookv3DeepFee?: number
+  deepbookv3DeepFee?: number | string
   scallopScoinTreasury?: string
+  darkPoolProof?: unknown
 }
 
 export type Path = {
@@ -44,8 +45,8 @@ export type Path = {
   from: string
   target: string
   feeRate: number
-  amountIn: number
-  amountOut: number
+  amountIn: number | string
+  amountOut: number | string
   extendedDetails?: ExtendedDetails
   version?: string
 }
@@ -93,25 +94,51 @@ export async function getRouterResult(
   }
 
   if (!response.ok) {
+    let serverMsg = `HTTP ${response.status}`
+    try {
+      const errBody: any = await response.json()
+      if (typeof errBody?.msg === "string" && errBody.msg) {
+        serverMsg = errBody.msg
+      } else if (typeof errBody?.error === "string" && errBody.error) {
+        serverMsg = errBody.error
+      }
+    } catch {
+      // ignore non-JSON error body
+    }
+    const errCode =
+      response.status === 400
+        ? AggregatorServerErrorCode.NumberTooLarge
+        : response.status
     return {
       amountIn: ZERO,
       amountOut: ZERO,
       routes: [],
       insufficientLiquidity: false,
       error: {
-        code: AggregatorServerErrorCode.NumberTooLarge,
-        msg: getAggregatorServerErrorMessage(
-          AggregatorServerErrorCode.NumberTooLarge,
-        ),
+        code: errCode,
+        msg: serverMsg,
       },
     }
   }
-  const data = await response.json()
-  if (data.data != null) {
-    const res = parseRouterResponse(data.data)
-    return res
+  const data: any = await response.json()
+  if (
+    data.data != null &&
+    typeof data.data === "object" &&
+    data.data.amount_in != null &&
+    data.data.amount_out != null
+  ) {
+    return parseRouterResponse(data.data)
   }
-  const insufficientLiquidity = data.msg === "liquidity is not enough"
+  const msg = typeof data.msg === "string" ? data.msg : ""
+  const insufficientLiquidity =
+    msg === "liquidity is not enough" ||
+    msg.toLowerCase().includes("insufficient liquidity")
+
+  const code = insufficientLiquidity
+    ? AggregatorServerErrorCode.InsufficientLiquidity
+    : typeof data.code === "number" && data.code !== 0
+      ? data.code
+      : AggregatorServerErrorCode.NoRouter
 
   return {
     amountIn: ZERO,
@@ -119,10 +146,8 @@ export async function getRouterResult(
     routes: [],
     insufficientLiquidity,
     error: {
-      code: AggregatorServerErrorCode.InsufficientLiquidity,
-      msg: getAggregatorServerErrorMessage(
-        AggregatorServerErrorCode.InsufficientLiquidity,
-      ),
+      code,
+      msg: msg || getAggregatorServerErrorMessage(code),
     },
   }
 }
@@ -143,14 +168,14 @@ async function getRouter(endpoint: string, params: FindRouterParams) {
     const fromCoin = completionCoin(from)
     const targetCoin = completionCoin(target)
 
-    let url = `${endpoint}/find_routes?from=${fromCoin}&target=${targetCoin}&amount=${amount.toString()}&by_amount_in=${byAmountIn}`
+    let url = `${endpoint}/find_routes?from=${encodeURIComponent(fromCoin)}&target=${encodeURIComponent(targetCoin)}&amount=${amount.toString()}&by_amount_in=${byAmountIn}`
 
     if (depth) {
       url += `&depth=${depth}`
     }
 
     if (splitAlgorithm) {
-      url += `&split_algorithm=${splitAlgorithm}`
+      url += `&split_algorithm=${encodeURIComponent(splitAlgorithm)}`
     }
 
     if (splitFactor) {
@@ -161,17 +186,14 @@ async function getRouter(endpoint: string, params: FindRouterParams) {
       url += `&split_count=${splitCount}`
     }
 
-    if (providers) {
-      if (providers.length > 0) {
-        url += `&providers=${providers.join(",")}`
-      }
+    if (providers && providers.length > 0) {
+      url += `&providers=${encodeURIComponent(providers.join(","))}`
     }
 
     // set newest sdk version
     url += "&v=1000309"
 
-    const response = await fetch(url)
-    return response
+    return await fetch(url)
   } catch (error) {
     console.error(error)
     return null
@@ -199,10 +221,12 @@ async function postRouterWithLiquidityChanges(
   const targetCoin = completionCoin(target)
   const url = `${endpoint}/find_routes`
   const providersStr = providers?.join(",")
+  const amountValue =
+    amount.bitLength() <= 53 ? Number(amount.toString()) : amount.toString()
   const requestData = {
     from: fromCoin,
     target: targetCoin,
-    amount: Number(amount.toString()),
+    amount: amountValue,
     by_amount_in: byAmountIn,
     depth,
     split_algorithm: splitAlgorithm,
@@ -218,15 +242,13 @@ async function postRouterWithLiquidityChanges(
   }
 
   try {
-    const response = await fetch(url, {
+    return await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(requestData),
     })
-
-    return response
   } catch (error) {
     console.error("Error:", error)
     return null
@@ -259,7 +281,10 @@ export async function getDeepbookV3Config(
   const url = `${endpoint}/deepbookv3_config`
   try {
     const response = await fetch(url)
-    return response.json() as Promise<DeepbookV3ConfigResponse>
+    if (!response.ok) {
+      return null
+    }
+    return (await response.json()) as DeepbookV3ConfigResponse
   } catch (error) {
     console.error("Error:", error)
     return null

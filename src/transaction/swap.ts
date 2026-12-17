@@ -1,15 +1,23 @@
 import { Transaction } from "@mysten/sui/transactions"
-import { SwapInPoolsParams } from "~/client"
-import { compareCoins, completionCoin } from "~/utils/coin"
+import BN from "bn.js"
+import { SwapInPoolsParams } from "../client"
+import { compareCoins, completionCoin } from "../utils/coin"
 import { Env, SwapInPoolsResult, U64_MAX_BN, ZERO } from ".."
-import { ConfigErrorCode, TransactionErrorCode } from "~/errors"
-import { checkInvalidSuiAddress, printTransaction } from "~/utils/transaction"
-import { SuiClient } from "@mysten/sui/client"
-import { BN } from "bn.js"
-import { sqrtPriceX64ToPrice } from "~/math"
+import {
+  AggregatorError,
+  ConfigErrorCode,
+  TransactionErrorCode,
+} from "../errors"
+import { checkInvalidSuiAddress } from "../utils/transaction"
+import { sqrtPriceX64ToPrice } from "../math"
+import {
+  AggregatorSuiClient,
+  getCoinDecimals,
+  simulateTransactionCompat,
+} from "../utils/suiClient"
 
 export async function swapInPools(
-  client: SuiClient,
+  client: AggregatorSuiClient,
   params: SwapInPoolsParams,
   sender: string,
   env: Env,
@@ -28,7 +36,6 @@ export async function swapInPools(
   const coinB = direction ? targetCoin : fromCoin
 
   const typeArguments = [coinA, coinB]
-  console.log("typeArguments", typeArguments, integratePublishedAt)
 
   for (let i = 0; i < pools.length; i++) {
     const args = [
@@ -45,82 +52,79 @@ export async function swapInPools(
   }
 
   if (!checkInvalidSuiAddress(sender)) {
-    throw new AggregateError(
-      "Aggregator package not set",
+    throw new AggregatorError(
+      `Invalid wallet address: ${sender}`,
       ConfigErrorCode.InvalidWallet,
     )
   }
 
-  printTransaction(tx)
-
-  const simulateRes = await client.devInspectTransactionBlock({
-    transactionBlock: tx,
-    sender,
-  })
-  if (simulateRes.error != null) {
-    console.log("simulateRes.error", simulateRes.error)
-    throw new AggregateError(
-      "Aggregator package not set",
+  const simulateRes = await simulateTransactionCompat(client, tx, sender)
+  const failedTx = simulateRes?.FailedTransaction
+  const simError =
+    simulateRes?.error ??
+    (failedTx ? failedTx.status?.error ?? "Transaction simulation failed" : null)
+  if (simError != null) {
+    throw new AggregatorError(
+      `Simulation failed: ${typeof simError === "string" ? simError : JSON.stringify(simError)}`,
       ConfigErrorCode.SimulateError,
     )
   }
 
-  const valueData: any = simulateRes.events?.filter((item: any) => {
-    return item.type.includes("CalculatedSwapResultEvent")
+  const rawEvents: any[] =
+    simulateRes?.events ?? simulateRes?.Transaction?.events ?? []
+  const valueData: any[] = rawEvents.filter((item: any) => {
+    const eventType = item?.type ?? item?.eventType ?? ""
+    return typeof eventType === "string" && eventType.includes("CalculatedSwapResultEvent")
   })
 
   if (valueData.length === 0 || valueData.length !== pools.length) {
-    throw new AggregateError(
+    throw new AggregatorError(
       "Simulate event result error",
       TransactionErrorCode.SimulateEventError,
     )
   }
 
-  let tempMaxAmount = byAmountIn ? ZERO : U64_MAX_BN
+  let tempBestAmount = byAmountIn ? ZERO : U64_MAX_BN
   let tempIndex = 0
   for (let i = 0; i < valueData.length; i += 1) {
-    if (valueData[i].parsedJson.data.is_exceed) {
+    const parsed = valueData[i].parsedJson?.data ?? valueData[i].json?.data
+    if (!parsed || parsed.is_exceed) {
       continue
     }
 
     if (params.byAmountIn) {
-      const amount = new BN(valueData[i].parsedJson.data.amount_out)
-      if (amount.gt(tempMaxAmount)) {
+      const amountOut = new BN(parsed.amount_out)
+      if (amountOut.gt(tempBestAmount)) {
         tempIndex = i
-        tempMaxAmount = amount
+        tempBestAmount = amountOut
       }
     } else {
-      const amount = new BN(valueData[i].parsedJson.data.amount_out)
-      if (amount.lt(tempMaxAmount)) {
+      const amountIn = new BN(parsed.amount_in)
+      if (amountIn.lt(tempBestAmount)) {
         tempIndex = i
-        tempMaxAmount = amount
+        tempBestAmount = amountIn
       }
     }
   }
 
-  const event = valueData[tempIndex].parsedJson.data
-
+  const event = valueData[tempIndex].parsedJson?.data ?? valueData[tempIndex].json?.data
   const currentSqrtPrice = event.step_results[0].current_sqrt_price
 
   const [decimalA, decimalB] = await Promise.all([
-    client
-      .getCoinMetadata({ coinType: coinA })
-      .then((metadata) => metadata?.decimals),
-    client
-      .getCoinMetadata({ coinType: coinB })
-      .then((metadata) => metadata?.decimals),
+    getCoinDecimals(client, coinA),
+    getCoinDecimals(client, coinB),
   ])
 
   if (decimalA == null || decimalB == null) {
-    throw new AggregateError(
-      "Simulate event result error",
+    throw new AggregatorError(
+      `Cannot get coin decimals for ${coinA} / ${coinB}`,
       TransactionErrorCode.CannotGetDecimals,
     )
   }
   const initialPrice = sqrtPriceX64ToPrice(
     currentSqrtPrice,
-    decimalA!,
-    decimalB!,
+    decimalA,
+    decimalB,
   )
 
   const routeData = {
@@ -151,10 +155,8 @@ export async function swapInPools(
     insufficientLiquidity: false,
   }
 
-  const result = {
+  return {
     isExceed: event.is_exceed,
     routeData,
   }
-
-  return result
 }

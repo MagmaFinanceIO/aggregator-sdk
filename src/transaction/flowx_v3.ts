@@ -33,7 +33,7 @@ export class FlowxV3 implements Dex {
 
     const args = [
       txb.object(this.poolRegistry),
-      txb.pure.u64(path.feeRate * 1000000),
+      txb.pure.u64(Math.round(path.feeRate * 1_000_000)),
       inputCoin,
       txb.object(this.versioned),
       txb.object(CLOCK_ADDRESS),

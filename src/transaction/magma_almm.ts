@@ -38,6 +38,11 @@ export class MagmaALMM implements Dex {
       (env === Env.Mainnet
         ? "0xedb456e93e423dd75a8ddebedd9974bb661195043027e32ce01649d6ccee74cf"
         : "")
+    if (!this.almmfactory) {
+      throw new Error(
+        "MagmaALMM requires `almmfactory` to be configured for non-mainnet environments",
+      )
+    }
   }
 
   async swap(

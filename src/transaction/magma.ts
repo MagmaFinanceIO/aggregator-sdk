@@ -44,7 +44,7 @@ export class Magma implements Dex {
       txb.object(this.globalConfig),
       txb.object(path.id),
       txb.object(this.partner),
-      txb.pure.u64(amount),
+      txb.pure.u64(String(amount)),
       txb.pure.bool(by_amount_in),
       txb.object(CLOCK_ADDRESS),
     ]
