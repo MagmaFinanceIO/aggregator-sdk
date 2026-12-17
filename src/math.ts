@@ -3,46 +3,42 @@
 // `byAmountIn` means fixed amount in or out.
 
 import BN from "bn.js"
-import { TEN_POW_NINE, ZERO } from "./const"
 import Decimal from "decimal.js"
 
-// `slippage` is a percentage, for example, 0.01 means 1%.
-export function CalculateAmountLimit(
-  expectAmount: BN,
-  byAmountIn: boolean,
-  slippage: number,
-): number {
-  let amountLimit = ZERO
-  if (byAmountIn) {
-    amountLimit = expectAmount
-      .mul(new BN(TEN_POW_NINE - slippage * TEN_POW_NINE))
-      .div(new BN(TEN_POW_NINE))
-  } else {
-    amountLimit = expectAmount
-      .mul(new BN(TEN_POW_NINE + slippage * TEN_POW_NINE))
-      .div(new BN(TEN_POW_NINE))
-  }
+const HighPrecisionDecimal = Decimal.clone({ precision: 40 })
 
-  return Number(amountLimit.toString())
-}
-
+// `slippage` is a ratio in [0, 1) for exact-in (e.g., 0.01 means 1%), or >= 0 for exact-out.
 export function CalculateAmountLimitBN(
   expectAmount: BN,
   byAmountIn: boolean,
   slippage: number,
 ): BN {
-  let amountLimit = ZERO
-  if (byAmountIn) {
-    amountLimit = expectAmount
-      .mul(new BN(TEN_POW_NINE - slippage * TEN_POW_NINE))
-      .div(new BN(TEN_POW_NINE))
-  } else {
-    amountLimit = expectAmount
-      .mul(new BN(TEN_POW_NINE + slippage * TEN_POW_NINE))
-      .div(new BN(TEN_POW_NINE))
+  if (!Number.isFinite(slippage) || slippage < 0) {
+    throw new RangeError(`Invalid slippage: ${slippage}`)
+  }
+  if (byAmountIn && slippage >= 1) {
+    throw new RangeError(`Invalid exact-in slippage (must be < 1): ${slippage}`)
   }
 
-  return amountLimit
+  const amountDec = new HighPrecisionDecimal(expectAmount.toString())
+  const slippageDec = new HighPrecisionDecimal(slippage)
+  const factor = byAmountIn
+    ? new HighPrecisionDecimal(1).minus(slippageDec)
+    : new HighPrecisionDecimal(1).plus(slippageDec)
+
+  const limitDec = byAmountIn
+    ? amountDec.mul(factor).floor()
+    : amountDec.mul(factor).ceil()
+
+  return new BN(limitDec.isNegative() ? "0" : limitDec.toFixed(0))
+}
+
+export function CalculateAmountLimit(
+  expectAmount: BN,
+  byAmountIn: boolean,
+  slippage: number,
+): number {
+  return Number(CalculateAmountLimitBN(expectAmount, byAmountIn, slippage).toString())
 }
 
 const MAX_SQER_PRICE_X64 = "79226673515401279992447579055"

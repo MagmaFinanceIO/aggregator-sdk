@@ -1,19 +1,14 @@
-// tsconfig.json
 {
   "compilerOptions": {
-    "target": "es6",
-    "module": "commonjs",
+    "target": "es2020",
+    "module": "esnext",
+    "moduleResolution": "bundler",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "rootDir": "./",
-    "baseUrl": ".",
-    "paths": {
-      "~/*": ["src/*"]
-    },
-    "allowJs": true,
+    "rootDir": "./src",
     "outDir": "dist/"
   },
-  "include": ["src", "tests"],
+  "include": ["src"],
   "exclude": ["node_modules/**/*", "dist/**/*"]
 }

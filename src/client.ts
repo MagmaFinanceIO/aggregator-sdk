@@ -1,16 +1,14 @@
 import Decimal from "decimal.js"
-import { getFullnodeUrl, SuiClient } from "@mysten/sui/client"
 import {
   Transaction,
   TransactionObjectArgument,
 } from "@mysten/sui/transactions"
-import { Signer } from "@mysten/sui/cryptography"
+import type { Signer } from "@mysten/sui/cryptography"
 import BN from "bn.js"
 import { SUI_FRAMEWORK_ADDRESS } from "@mysten/sui/utils"
 import {
   Dex,
   Env,
-  extractStructTagFromType,
   FindRouterParams,
   getRouterResult,
   Router,
@@ -28,7 +26,7 @@ import { FlowxV3 } from "./transaction/flowx_v3"
 import { Turbos } from "./transaction/turbos"
 import { Cetus } from "./transaction/cetus"
 import { swapInPools } from "./transaction/swap"
-import { CalculateAmountLimit, CalculateAmountLimitBN } from "./math"
+import { CalculateAmountLimitBN } from "./math"
 import { Haedal } from "./transaction/haedal"
 import { Afsui } from "./transaction/afsui"
 import { Volo } from "./transaction/volo"
@@ -41,6 +39,13 @@ import { Suilend } from "./transaction/suilend"
 import { Magma } from "./transaction/magma"
 import { MagmaALMM } from "./transaction/magma_almm"
 import { MagmaDarkPool } from "./transaction/magma_dark_pool"
+import {
+  AggregatorSuiClient,
+  createDefaultSuiClient,
+  fetchAllCoins,
+  signAndExecuteTransactionCompat,
+  simulateTransactionCompat,
+} from "./utils/suiClient"
 
 export const MAGMA = "MAGMA"
 export const MAGMAALMM = "MAGMAALMM"
@@ -101,28 +106,53 @@ export interface SwapInPoolsResult {
 export interface OtherConfig {
   magmaGlobalConfig?: string
   magmaPartner?: string
+  magmaAlmmGlobalConfig?: string
+  magmaAlmmPartner?: string
   magmaAggregator?: string
   almmfactory?: string
+  magmaDarkPool?: string
+  /** @deprecated Use `magmaDarkPool` instead. */
   margmaDarkPool?: string
 }
+
+interface FlashSwapDex {
+  flash_swap(
+    client: AggregatorClient,
+    txb: Transaction,
+    path: any,
+    by_amount_in: boolean,
+  ): {
+    targetCoin: TransactionObjectArgument
+    flashReceipt: TransactionObjectArgument
+  }
+  repay_flash_swap(
+    client: AggregatorClient,
+    txb: Transaction,
+    path: any,
+    inputCoin: TransactionObjectArgument,
+    receipt: TransactionObjectArgument,
+  ): TransactionObjectArgument
+}
+
 export class AggregatorClient {
   public endpoint: string
   public signer: string
-  public client: SuiClient
+  public client: AggregatorSuiClient
   public env: Env
   private allCoins: Map<string, CoinAsset[]>
   private otherConfig?: OtherConfig
+
   constructor(
     endpoint?: string,
     signer?: string,
-    client?: SuiClient,
+    client?: AggregatorSuiClient,
     env?: Env,
     otherConfig?: OtherConfig,
   ) {
+    this.env = env ?? Env.Mainnet
     this.endpoint = endpoint ? processEndpoint(endpoint) : DEFAULT_ENDPOINT
-    this.client = client || new SuiClient({ url: getFullnodeUrl("mainnet") })
+    this.client = client ?? createDefaultSuiClient(this.env)
     this.signer = signer || ""
-    this.env = env || Env.Mainnet
     this.otherConfig = otherConfig || {}
     this.allCoins = new Map<string, CoinAsset[]>()
   }
@@ -135,9 +165,6 @@ export class AggregatorClient {
       throw new Error("Signer is required, but not provided.")
     }
 
-    let cursor = null
-    let limit = 50
-
     if (!refresh) {
       const gotFromCoins = this.allCoins.get(coinType)
       if (gotFromCoins) {
@@ -145,27 +172,7 @@ export class AggregatorClient {
       }
     }
 
-    const allCoins: CoinAsset[] = []
-    while (true) {
-      const gotCoins = await this.client.getCoins({
-        owner: this.signer,
-        coinType,
-        cursor,
-        limit,
-      })
-      for (const coin of gotCoins.data) {
-        allCoins.push({
-          coinAddress: extractStructTagFromType(coin.coinType).source_address,
-          coinObjectId: coin.coinObjectId,
-          balance: BigInt(coin.balance),
-        })
-      }
-      if (gotCoins.data.length < limit) {
-        break
-      }
-      cursor = gotCoins.nextCursor
-    }
-
+    const allCoins = await fetchAllCoins(this.client, this.signer, coinType)
     this.allCoins.set(coinType, allCoins)
     return allCoins
   }
@@ -185,11 +192,22 @@ export class AggregatorClient {
     if (routers.length === 0) {
       throw new Error("No router found")
     }
+    if (routers[0].path.length === 0) {
+      throw new Error("Empty path")
+    }
     const splitAmounts = routers.map((router) => router.amountIn.toString())
     const inputCoinType = routers[0].path[0].from
     const outputCoinType = routers[0].path[routers[0].path.length - 1].target
     const inputCoins = txb.splitCoins(inputCoin, splitAmounts)
-    const outputCoins = []
+    const outputCoins: TransactionObjectArgument[] = []
+
+    const deepbookV3HopCount = routers.reduce(
+      (count, router) =>
+        count + router.path.filter((p) => p.provider === DEEPBOOKV3).length,
+      0,
+    )
+    let deepFeeConsumedDirectly = false
+
     for (let i = 0; i < routers.length; i++) {
       if (routers[i].path.length === 0) {
         throw new Error("Empty path")
@@ -197,19 +215,60 @@ export class AggregatorClient {
       let nextCoin = inputCoins[i] as TransactionObjectArgument
       for (const path of routers[i].path) {
         const dex = this.newDex(path.provider, partner)
-        nextCoin = await dex.swap(this, txb, path, nextCoin, deepbookv3DeepFee)
+        let hopDeepFee: TransactionObjectArgument | undefined
+        if (path.provider === DEEPBOOKV3 && deepbookv3DeepFee) {
+          if (deepbookV3HopCount > 1) {
+            const rawHopFee = path.extendedDetails?.deepbookv3DeepFee
+            const hopFeeNum = Number(rawHopFee)
+            const hopFeeAmt =
+              rawHopFee != null && Number.isFinite(hopFeeNum) && hopFeeNum > 0
+                ? BigInt(Math.ceil(hopFeeNum)).toString()
+                : "0"
+            const [splitFee] = txb.splitCoins(deepbookv3DeepFee, [hopFeeAmt])
+            hopDeepFee = splitFee
+          } else {
+            hopDeepFee = deepbookv3DeepFee
+            deepFeeConsumedDirectly = true
+          }
+        }
+        nextCoin = await dex.swap(this, txb, path, nextCoin, hopDeepFee)
       }
 
       outputCoins.push(nextCoin)
     }
+
+    if (deepbookv3DeepFee && !deepFeeConsumedDirectly) {
+      this.transferOrDestoryCoin(
+        txb,
+        deepbookv3DeepFee,
+        this.deepbookv3DeepFeeType(),
+      )
+    }
+
     this.transferOrDestoryCoin(txb, inputCoin, inputCoinType)
-    const mergedTargetCointhis = this.checkCoinThresholdAndMergeCoin(
+    return this.checkCoinThresholdAndMergeCoin(
       txb,
       outputCoins,
       outputCoinType,
       amountOutLimit,
     )
-    return mergedTargetCointhis
+  }
+
+  private newFlashSwapDex(provider: string, partner?: string): FlashSwapDex {
+    switch (provider) {
+      case MAGMA:
+        return new Magma(
+          this.env,
+          this.otherConfig?.magmaPartner,
+          this.otherConfig?.magmaGlobalConfig,
+        )
+      case CETUS:
+        return new Cetus(this.env, partner)
+      default:
+        throw new Error(
+          `Exact-output flash swap is not supported for provider: ${provider}`,
+        )
+    }
   }
 
   async expectOutputSwap(
@@ -218,14 +277,27 @@ export class AggregatorClient {
     routers: Router[],
     partner?: string,
   ): Promise<TransactionObjectArgument> {
-    const returnCoins: TransactionObjectArgument[] = []
-    const receipts: TransactionObjectArgument[] = []
-    const targetCoins = []
-    const dex = new Cetus(this.env, partner)
+    if (routers.length === 0) {
+      throw new Error("No router found")
+    }
+    if (routers[0].path.length === 0) {
+      throw new Error("Empty path")
+    }
+    const targetCoins: TransactionObjectArgument[] = []
+
     for (let i = 0; i < routers.length; i++) {
       const router = routers[i]
+      if (router.path.length === 0) {
+        throw new Error("Empty path")
+      }
+      const returnCoins: TransactionObjectArgument[] = []
+      const receipts: TransactionObjectArgument[] = []
+      const hopDexes: FlashSwapDex[] = new Array(router.path.length)
+
       for (let j = router.path.length - 1; j >= 0; j--) {
         const path = router.path[j]
+        const dex = this.newFlashSwapDex(path.provider, partner)
+        hopDexes[j] = dex
         const flashSwapResult = dex.flash_swap(this, txb, path, false)
         returnCoins.unshift(flashSwapResult.targetCoin)
         receipts.unshift(flashSwapResult.flashReceipt)
@@ -234,7 +306,7 @@ export class AggregatorClient {
       let nextRepayCoin = inputCoin
       for (let j = 0; j < router.path.length; j++) {
         const path = router.path[j]
-        const repayResult = dex.repay_flash_swap(
+        const repayResult = hopDexes[j].repay_flash_swap(
           this,
           txb,
           path,
@@ -252,6 +324,7 @@ export class AggregatorClient {
         }
       }
     }
+
     const inputCoinType = routers[0].path[0].from
     this.transferOrDestoryCoin(txb, inputCoin, inputCoinType)
     if (targetCoins.length > 1) {
@@ -269,14 +342,12 @@ export class AggregatorClient {
   async swapInPools(
     params: SwapInPoolsParams,
   ): Promise<SwapInPoolsResult | null> {
-    let result
     try {
-      result = await swapInPools(this.client, params, this.signer, this.env)
+      return await swapInPools(this.client, params, this.signer, this.env)
     } catch (e) {
       console.error("swapInPools error:", e)
       return null
     }
-    return result
   }
 
   async routerSwap(
@@ -291,6 +362,9 @@ export class AggregatorClient {
       partner,
       deepbookv3DeepFee,
     } = params
+    if (routers.length === 0 || routers[0].path.length === 0) {
+      throw new Error("No router found")
+    }
     const amountIn = routers.reduce(
       (acc, router) => acc.add(router.amountIn),
       new BN(0),
@@ -306,7 +380,7 @@ export class AggregatorClient {
     )
 
     if (byAmountIn) {
-      const targetCoin = await this.expectInputSwap(
+      return this.expectInputSwap(
         txb,
         inputCoin,
         routers,
@@ -314,21 +388,26 @@ export class AggregatorClient {
         partner,
         deepbookv3DeepFee,
       )
-      return targetCoin
     }
 
     // When exact output, we will set slippage limit in split coin.
+    if (deepbookv3DeepFee) {
+      this.transferOrDestoryCoin(
+        txb,
+        deepbookv3DeepFee,
+        this.deepbookv3DeepFeeType(),
+      )
+    }
     const splitedInputCoins = txb.splitCoins(inputCoin, [
       amountLimit.toString(),
     ])
     this.transferOrDestoryCoin(txb, inputCoin, routers[0].path[0].from)
-    const targetCoin = await this.expectOutputSwap(
+    return this.expectOutputSwap(
       txb,
       splitedInputCoins[0],
       routers,
       partner,
     )
-    return targetCoin
   }
 
   // auto build input coin
@@ -345,9 +424,12 @@ export class AggregatorClient {
       payDeepFeeAmount,
     } = params
 
-    const fromCoinType = routers[0].path[0].from
+    if (routers.length === 0 || routers[0].path.length === 0) {
+      throw new Error("No router found")
+    }
 
-    let fromCoins = await this.getCoins(fromCoinType, refreshAllCoins)
+    const fromCoinType = routers[0].path[0].from
+    const fromCoins = await this.getCoins(fromCoinType, refreshAllCoins)
 
     const targetCoinType = routers[0].path[routers[0].path.length - 1].target
     const amountIn = routers.reduce(
@@ -358,7 +440,7 @@ export class AggregatorClient {
       (acc, router) => acc.add(router.amountOut),
       new BN(0),
     )
-    const amountLimit = CalculateAmountLimit(
+    const amountLimit = CalculateAmountLimitBN(
       byAmountIn ? amountOut : amountIn,
       byAmountIn,
       slippage,
@@ -372,12 +454,12 @@ export class AggregatorClient {
     )
 
     let deepCoin
-    if (payDeepFeeAmount && payDeepFeeAmount > 0) {
-      let deepCoins = await this.getCoins(this.deepbookv3DeepFeeType())
+    if (byAmountIn && payDeepFeeAmount && payDeepFeeAmount > 0) {
+      const deepCoins = await this.getCoins(this.deepbookv3DeepFeeType())
       deepCoin = buildInputCoin(
         txb,
         deepCoins,
-        BigInt(payDeepFeeAmount),
+        BigInt(Math.ceil(payDeepFeeAmount)),
         this.deepbookv3DeepFeeType(),
       ).targetCoin
     }
@@ -393,7 +475,7 @@ export class AggregatorClient {
     })
 
     if (isMergeTragetCoin) {
-      let targetCoins = await this.getCoins(targetCoinType, refreshAllCoins)
+      const targetCoins = await this.getCoins(targetCoinType, refreshAllCoins)
       const targetCoinRes = buildInputCoin(
         txb,
         targetCoins,
@@ -418,7 +500,6 @@ export class AggregatorClient {
     if (this.env === Env.Mainnet) {
       return "0x11451575c775a3e633437b827ecbc1eb51a5964b0302210b28f5b89880be21a2" // version 5
     } else {
-      // return "0x0ed287d6c3fe4962d0994ffddc1d19a15fba6a81533f3f0dcc2bbcedebce0637" // version 2
       return "0x52eae33adeb44de55cfb3f281d4cc9e02d976181c0952f5323648b5717b33934"
     }
   }
@@ -426,8 +507,6 @@ export class AggregatorClient {
   // Include deepbookv3, scallop
   publishedAtV2(): string {
     if (this.env === Env.Mainnet) {
-      // return "0x43811be4677f5a5de7bf2dac740c10abddfaa524aee6b18e910eeadda8a2f6ae" // version 1, deepbookv3
-      // return "0x6d70ffa7aa3f924c3f0b573d27d29895a0ee666aaff821073f75cb14af7fd01a" // version 3, deepbookv3 & scallop
       return "0x16d9418726c26d8cb4ce8c9dd75917fa9b1c7bf47d38d7a1a22603135f0f2a56" // version 4 add suilend
     } else {
       return "0xfd8a73ef0a4b928da9c27fc287dc37c1ca64df71da8e8eac7ca9ece55eb5f448"
@@ -439,7 +518,7 @@ export class AggregatorClient {
     if (this.otherConfig?.magmaAggregator) {
       return this.otherConfig.magmaAggregator
     }
-    if (this.env == Env.Mainnet) {
+    if (this.env === Env.Mainnet) {
       return "0x7c90687fc8145b91bb246d602b83c44d5283efe20831f348da61618568bf5aa0"
     } else {
       return "0x64dba820b5308ffea51511904c5d9973ba30f0d681658c482eba1a699e5bff18"
@@ -449,24 +528,16 @@ export class AggregatorClient {
   // include magma almm
   publishedAtV4(): string {
     if (this.otherConfig?.magmaAggregator) {
-      return this.otherConfig?.magmaAggregator
+      return this.otherConfig.magmaAggregator
     }
-    if (this.env == Env.Mainnet) {
-      return "0xee6829339f3adf151fd4f912f33b244d966f4a64111c37280ea8016015781615"
-    } else {
-      return "0xee6829339f3adf151fd4f912f33b244d966f4a64111c37280ea8016015781615"
-    }
+    return "0xee6829339f3adf151fd4f912f33b244d966f4a64111c37280ea8016015781615"
   }
 
   publishedAtV5(): string {
     if (this.otherConfig?.magmaAggregator) {
-      return this.otherConfig?.magmaAggregator
+      return this.otherConfig.magmaAggregator
     }
-    if (this.env == Env.Mainnet) {
-      return "0xa0b37c90f012784ea4888f4c75b166e0f592845f2e5f2585b6172ae6daddac08"
-    } else {
-      return "0xa0b37c90f012784ea4888f4c75b166e0f592845f2e5f2585b6172ae6daddac08"
-    }
+    return "0xa0b37c90f012784ea4888f4c75b166e0f592845f2e5f2585b6172ae6daddac08"
   }
 
   deepbookv3DeepFeeType(): string {
@@ -497,7 +568,7 @@ export class AggregatorClient {
   ) {
     let targetCoin = coins[0]
     if (coins.length > 1) {
-      let vec = txb.makeMoveVec({ elements: coins.slice(1) })
+      const vec = txb.makeMoveVec({ elements: coins.slice(1) })
       txb.moveCall({
         target: `${SUI_FRAMEWORK_ADDRESS}::pay::join_vec`,
         typeArguments: [coinType],
@@ -555,46 +626,30 @@ export class AggregatorClient {
       case MAGMAALMM:
         return new MagmaALMM(
           this.env,
-          this.otherConfig?.magmaPartner,
-          this.otherConfig?.magmaGlobalConfig,
+          this.otherConfig?.magmaAlmmPartner ?? this.otherConfig?.magmaPartner,
+          this.otherConfig?.magmaAlmmGlobalConfig ?? this.otherConfig?.magmaGlobalConfig,
           this.otherConfig?.almmfactory,
         )
       case MAGMADARKPOOL:
-        return new MagmaDarkPool(this.env, this.otherConfig?.margmaDarkPool)
+        return new MagmaDarkPool(
+          this.env,
+          this.otherConfig?.magmaDarkPool ?? this.otherConfig?.margmaDarkPool,
+        )
       default:
         throw new Error(`Unsupported dex ${provider}`)
     }
   }
 
   async signAndExecuteTransaction(txb: Transaction, signer: Signer) {
-    const res = await this.client.signAndExecuteTransaction({
-      transaction: txb,
-      signer,
-      options: {
-        showEffects: true,
-        showEvents: true,
-        showInput: true,
-        showBalanceChanges: true,
-      },
-    })
-    return res
+    return signAndExecuteTransactionCompat(this.client, txb, signer, true)
   }
 
   async devInspectTransactionBlock(txb: Transaction) {
-    const res = await this.client.devInspectTransactionBlock({
-      transactionBlock: txb,
-      sender: this.signer,
-    })
-
-    return res
+    return simulateTransactionCompat(this.client, txb, this.signer)
   }
 
   async sendTransaction(txb: Transaction, signer: Signer) {
-    const res = await this.client.signAndExecuteTransaction({
-      transaction: txb,
-      signer,
-    })
-    return res
+    return signAndExecuteTransactionCompat(this.client, txb, signer, false)
   }
 
   async getDeepbookV3Config(): Promise<DeepbookV3Config | null> {
@@ -607,24 +662,28 @@ export class AggregatorClient {
 }
 
 export function parseRouterResponse(data: any): RouterData {
-  let totalDeepFee = 0
-  for (const route of data.routes) {
-    for (const path of route.path) {
-      if (path.extended_details && path.extended_details.deepbookv3_deep_fee) {
-        totalDeepFee += Number(path.extended_details.deepbookv3_deep_fee)
+  let totalDeepFee = BigInt(0)
+  for (const route of data.routes ?? []) {
+    for (const path of route.path ?? []) {
+      const fee = path.extended_details?.deepbookv3_deep_fee
+      if (fee !== undefined && fee !== null && fee !== "") {
+        const feeNum = Number(fee)
+        if (Number.isFinite(feeNum) && feeNum > 0) {
+          totalDeepFee += BigInt(Math.ceil(feeNum))
+        }
       }
     }
   }
 
-  let routerData: RouterData = {
+  const routerData: RouterData = {
     amountIn: new BN(data.amount_in.toString()),
     amountOut: new BN(data.amount_out.toString()),
     insufficientLiquidity: false,
-    routes: data.routes.map((route: any) => {
+    routes: (data.routes ?? []).map((route: any) => {
       return {
-        path: route.path.map((path: any) => {
+        path: (route.path ?? []).map((path: any) => {
           let version
-          if (path.provider === AFTERMATH) {
+          if (path.provider === AFTERMATH && path.extended_details) {
             version =
               path.extended_details.aftermath_pool_flatness === 0 ? "v2" : "v3"
           }
@@ -639,6 +698,8 @@ export function parseRouterResponse(data: any): RouterData {
             path.provider === MAGMADARKPOOL
           ) {
             extendedDetails = {
+              aftermathPoolFlatness:
+                path.extended_details?.aftermath_pool_flatness,
               aftermathLpSupplyType:
                 path.extended_details?.aftermath_lp_supply_type,
               turbosFeeType: path.extended_details?.turbos_fee_type,
@@ -668,7 +729,7 @@ export function parseRouterResponse(data: any): RouterData {
         initialPrice: new Decimal(route.initial_price.toString()),
       }
     }),
-    totalDeepFee: totalDeepFee,
+    totalDeepFee: Number(totalDeepFee),
   }
 
   return routerData

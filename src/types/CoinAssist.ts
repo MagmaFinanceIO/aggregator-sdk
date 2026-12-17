@@ -1,6 +1,10 @@
-import type { SuiMoveObject } from "@mysten/sui/client"
 import type { CoinAsset, SuiAddress } from "./sui"
 import { extractStructTagFromType, normalizeCoinType } from "../utils/contracts"
+
+export type SuiMoveObjectLike = {
+  type: string
+  fields?: Record<string, any>
+}
 
 const COIN_TYPE = "0x2::coin::Coin"
 const COIN_TYPE_ARG_REGEX = /^0x2::coin::Coin<(.+)>$/
@@ -28,7 +32,7 @@ export class CoinUtils {
    * @param obj The SuiMoveObject to get the coin type argument from.
    * @returns The coin type argument, or null if it is not found.
    */
-  public static getCoinTypeArg(obj: SuiMoveObject) {
+  public static getCoinTypeArg(obj: SuiMoveObjectLike) {
     const res = obj.type.match(COIN_TYPE_ARG_REGEX)
     return res ? res[1] : null
   }
@@ -39,7 +43,7 @@ export class CoinUtils {
    * @param obj The SuiMoveObject to check.
    * @returns Whether the SuiMoveObject is a SUI coin.
    */
-  public static isSUI(obj: SuiMoveObject) {
+  public static isSUI(obj: SuiMoveObjectLike) {
     const arg = CoinUtils.getCoinTypeArg(obj)
     return arg ? CoinUtils.getCoinSymbol(arg) === "SUI" : false
   }
@@ -60,7 +64,7 @@ export class CoinUtils {
    * @param obj The SuiMoveObject to get the balance from.
    * @returns The balance of the SuiMoveObject.
    */
-  public static getBalance(obj: SuiMoveObject): bigint {
+  public static getBalance(obj: SuiMoveObjectLike): bigint {
     return BigInt((obj.fields as any).balance)
   }
 
@@ -90,7 +94,7 @@ export class CoinUtils {
    * @param obj The SuiMoveObject to get the ID from.
    * @returns The ID of the SuiMoveObject.
    */
-  public static getID(obj: SuiMoveObject): string {
+  public static getID(obj: SuiMoveObjectLike): string {
     return (obj.fields as any).id.id
   }
 
