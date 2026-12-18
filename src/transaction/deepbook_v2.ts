@@ -62,6 +62,10 @@ export class DeepbookV2 implements Dex {
     path: Path,
     inputCoin: TransactionObjectArgument,
   ): Promise<TransactionObjectArgument> {
+    if (!client.signer) {
+      throw new Error("Signer is required for DeepbookV2 swaps")
+    }
+
     const { direction, from, target } = path
 
     const [func, coinAType, coinBType] = direction
