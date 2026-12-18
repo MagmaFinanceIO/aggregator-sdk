@@ -15,7 +15,9 @@ import {
   MAGMA,
   MAGMAALMM,
   MAGMADARKPOOL,
+  getRouterResult,
   parseRouterResponse,
+  processEndpoint,
   TransactionErrorCode,
   TypesErrorCode,
 } from "../dist/index.mjs"
@@ -247,8 +249,8 @@ test("expectInputSwap splits deepbookv3DeepFee across multiple DeepBookV3 hops",
   )
 
   const splitCommands = txb.getData().commands.filter((c: any) => c.$kind === "SplitCoins")
-  // 1 initial gas split + 1 router input split + 2 per-hop DEEP fee splits
-  assert.equal(splitCommands.length, 4)
+  // 1 initial gas split + 1 router input split + 1 DEEP fee split (final hop receives remainder directly)
+  assert.equal(splitCommands.length, 3)
 })
 
 test("DeepbookV2.getAccountCap awaits listOwnedObjects and returns existing cap", async () => {
@@ -462,4 +464,165 @@ test("fastRouterSwap avoids double-consuming DEEP coins when fromCoinType is DEE
   // Should only merge the two DEEP coins ONCE (never re-merging already consumed coins)
   const mergeCommands = txb.getData().commands.filter((c: any) => c.$kind === "MergeCoins")
   assert.equal(mergeCommands.length, 1)
+})
+
+test("publishedAtV4 and publishedAtV5 return testnet package on Env.Testnet", () => {
+  const testnetClient = new AggregatorClient(undefined, SIGNER, {} as any, Env.Testnet)
+  const mainnetClient = new AggregatorClient(undefined, SIGNER, {} as any, Env.Mainnet)
+  assert.equal(
+    testnetClient.publishedAtV4(),
+    "0x037de9a705969d5a3c430e8ffa27eb1e1876e21af1d2b3b484db95966d77bd14",
+  )
+  assert.equal(
+    testnetClient.publishedAtV5(),
+    "0x037de9a705969d5a3c430e8ffa27eb1e1876e21af1d2b3b484db95966d77bd14",
+  )
+  assert.notEqual(testnetClient.publishedAtV5(), mainnetClient.publishedAtV5())
+})
+
+test("getCoins normalizes coinType cache keys across short and padded forms", async () => {
+  let calls = 0
+  const grpcClient = {
+    async listCoins() {
+      calls++
+      return {
+        objects: [{ objectId: POOL_A, balance: "5000" }],
+        cursor: null,
+        hasNextPage: false,
+      }
+    },
+  }
+  const client = new AggregatorClient(undefined, SIGNER, grpcClient, Env.Mainnet)
+  await client.getCoins("0x2::sui::SUI", true)
+  const cached = await client.getCoins(SUI, false)
+  assert.equal(calls, 1)
+  assert.equal(cached.length, 1)
+})
+
+test("processEndpoint trims trailing slashes and trailing /find_routes", () => {
+  assert.equal(
+    processEndpoint("https://app.magmafinance.io/api/router/"),
+    "https://app.magmafinance.io/api/router",
+  )
+  assert.equal(
+    processEndpoint("https://app.magmafinance.io/api/router/find_routes/"),
+    "https://app.magmafinance.io/api/router",
+  )
+  assert.equal(
+    processEndpoint("https://app.magmafinance.io/find_routes/api/find_routes"),
+    "https://app.magmafinance.io/find_routes/api",
+  )
+})
+
+test("DeepbookV2 swap throws clear error when signer is empty", async () => {
+  const client = new AggregatorClient(undefined, "", {} as any, Env.Mainnet)
+  const txb = new Transaction()
+  const [coinIn] = txb.splitCoins(txb.gas, [1000])
+  await assert.rejects(
+    () =>
+      client.expectInputSwap(
+        txb,
+        coinIn,
+        [
+          {
+            amountIn: new BN("1000"),
+            amountOut: new BN("500"),
+            initialPrice: new Decimal(1),
+            path: [
+              {
+                id: POOL_A,
+                direction: true,
+                provider: DEEPBOOKV2,
+                from: SUI,
+                target: USDC,
+                feeRate: 0.001,
+                amountIn: 1000,
+                amountOut: 500,
+              },
+            ],
+          },
+        ],
+        new BN("400"),
+      ),
+    /Signer is required for DeepbookV2 swaps/,
+  )
+})
+
+test("expectInputSwap passes remaining deepbookv3DeepFee directly to final DEEPBOOKV3 hop", async () => {
+  const client = new AggregatorClient(undefined, SIGNER, {} as any, Env.Mainnet)
+  const txb = new Transaction()
+  const [coinIn] = txb.splitCoins(txb.gas, [2000])
+  const [deepFee] = txb.splitCoins(txb.gas, [500])
+  const MID = "0x0000000000000000000000000000000000000000000000000000000000000003::mid::MID"
+
+  await client.expectInputSwap(
+    txb,
+    coinIn,
+    [
+      {
+        amountIn: new BN("2000"),
+        amountOut: new BN("900"),
+        initialPrice: new Decimal(1),
+        path: [
+          {
+            id: POOL_A,
+            direction: true,
+            provider: DEEPBOOKV3,
+            from: SUI,
+            target: MID,
+            feeRate: 0.001,
+            amountIn: 2000,
+            amountOut: 1000,
+            extendedDetails: { deepbookv3DeepFee: 100 },
+          },
+          {
+            id: POOL_B,
+            direction: true,
+            provider: DEEPBOOKV3,
+            from: MID,
+            target: USDC,
+            feeRate: 0.001,
+            amountIn: 1000,
+            amountOut: 900,
+            extendedDetails: { deepbookv3DeepFee: 150 },
+          },
+        ],
+      },
+    ],
+    new BN("800"),
+    undefined,
+    deepFee,
+  )
+
+  const commands = txb.getData().commands
+  const deepCalls = commands.filter(
+    (c: any) => c.$kind === "MoveCall" && c.MoveCall.module === "deepbookv3",
+  )
+  assert.equal(deepCalls.length, 2)
+  // Second hop receives the remaining deepFee coin directly, so no extra transfer_or_destroy_coin for DEEP
+  const cleanupCalls = commands.filter(
+    (c: any) => c.$kind === "MoveCall" && c.MoveCall.function === "transfer_or_destroy_coin",
+  )
+  assert.equal(cleanupCalls.length, 1) // only inputCoin cleanup
+})
+
+test("getRouterResult handles non-JSON HTTP 200 response gracefully", async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async () =>
+    new Response("<html>gateway error</html>", {
+      status: 200,
+      headers: { "content-type": "text/html" },
+    })) as any
+  try {
+    const res = await getRouterResult("https://example.com/api/router", {
+      from: SUI,
+      target: USDC,
+      amount: new BN("1000"),
+      byAmountIn: true,
+    })
+    assert.ok(res?.error)
+    assert.match(res.error.msg, /Invalid JSON/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })

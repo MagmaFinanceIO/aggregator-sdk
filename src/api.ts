@@ -120,8 +120,23 @@ export async function getRouterResult(
       },
     }
   }
-  const data: any = await response.json()
+  let data: any
+  try {
+    data = await response.json()
+  } catch {
+    return {
+      amountIn: ZERO,
+      amountOut: ZERO,
+      routes: [],
+      insufficientLiquidity: false,
+      error: {
+        code: response.status,
+        msg: "Invalid JSON response from router API",
+      },
+    }
+  }
   if (
+    data != null &&
     data.data != null &&
     typeof data.data === "object" &&
     data.data.amount_in != null &&

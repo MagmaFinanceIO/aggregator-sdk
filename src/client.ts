@@ -168,15 +168,16 @@ export class AggregatorClient {
       throw new Error("Signer is required, but not provided.")
     }
 
+    const cacheKey = completionCoin(coinType)
     if (!refresh) {
-      const gotFromCoins = this.allCoins.get(coinType)
+      const gotFromCoins = this.allCoins.get(cacheKey)
       if (gotFromCoins) {
         return gotFromCoins
       }
     }
 
     const allCoins = await fetchAllCoins(this.client, this.signer, coinType)
-    this.allCoins.set(coinType, allCoins)
+    this.allCoins.set(cacheKey, allCoins)
     return allCoins
   }
 
@@ -204,7 +205,7 @@ export class AggregatorClient {
     const inputCoins = txb.splitCoins(inputCoin, splitAmounts)
     const outputCoins: TransactionObjectArgument[] = []
 
-    const deepbookV3HopCount = routers.reduce(
+    let remainingDeepbookV3Hops = routers.reduce(
       (count, router) =>
         count + router.path.filter((p) => p.provider === DEEPBOOKV3).length,
       0,
@@ -220,7 +221,8 @@ export class AggregatorClient {
         const dex = this.newDex(path.provider, partner)
         let hopDeepFee: TransactionObjectArgument | undefined
         if (path.provider === DEEPBOOKV3 && deepbookv3DeepFee) {
-          if (deepbookV3HopCount > 1) {
+          remainingDeepbookV3Hops--
+          if (remainingDeepbookV3Hops > 0) {
             const rawHopFee = path.extendedDetails?.deepbookv3DeepFee
             const hopFeeNum = Number(rawHopFee)
             const hopFeeAmt =
@@ -573,14 +575,22 @@ export class AggregatorClient {
     if (this.otherConfig?.magmaAggregator) {
       return this.otherConfig.magmaAggregator
     }
-    return "0xee6829339f3adf151fd4f912f33b244d966f4a64111c37280ea8016015781615"
+    if (this.env === Env.Mainnet) {
+      return "0xee6829339f3adf151fd4f912f33b244d966f4a64111c37280ea8016015781615"
+    } else {
+      return "0x037de9a705969d5a3c430e8ffa27eb1e1876e21af1d2b3b484db95966d77bd14"
+    }
   }
 
   publishedAtV5(): string {
     if (this.otherConfig?.magmaAggregator) {
       return this.otherConfig.magmaAggregator
     }
-    return "0xa0b37c90f012784ea4888f4c75b166e0f592845f2e5f2585b6172ae6daddac08"
+    if (this.env === Env.Mainnet) {
+      return "0xa0b37c90f012784ea4888f4c75b166e0f592845f2e5f2585b6172ae6daddac08"
+    } else {
+      return "0x037de9a705969d5a3c430e8ffa27eb1e1876e21af1d2b3b484db95966d77bd14"
+    }
   }
 
   deepbookv3DeepFeeType(): string {
