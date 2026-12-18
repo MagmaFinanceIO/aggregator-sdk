@@ -1,6 +1,7 @@
 import Decimal from "decimal.js"
 import {
   Transaction,
+  TransactionArgument,
   TransactionObjectArgument,
 } from "@mysten/sui/transactions"
 import type { Signer } from "@mysten/sui/cryptography"
@@ -32,7 +33,7 @@ import { Afsui } from "./transaction/afsui"
 import { Volo } from "./transaction/volo"
 import { Bluemove } from "./transaction/bluemove"
 import { CoinAsset } from "./types/sui"
-import { buildInputCoin } from "./utils/coin"
+import { buildInputCoin, completionCoin } from "./utils/coin"
 import { DeepbookV3 } from "./transaction/deepbook_v3"
 import { Scallop } from "./transaction/scallop"
 import { Suilend } from "./transaction/suilend"
@@ -121,9 +122,11 @@ interface FlashSwapDex {
     txb: Transaction,
     path: any,
     by_amount_in: boolean,
+    amountArg?: TransactionArgument,
   ): {
     targetCoin: TransactionObjectArgument
     flashReceipt: TransactionObjectArgument
+    payAmount: TransactionArgument
   }
   repay_flash_swap(
     client: AggregatorClient,
@@ -294,11 +297,19 @@ export class AggregatorClient {
       const receipts: TransactionObjectArgument[] = []
       const hopDexes: FlashSwapDex[] = new Array(router.path.length)
 
+      let nextAmountArg: TransactionArgument | undefined
       for (let j = router.path.length - 1; j >= 0; j--) {
         const path = router.path[j]
         const dex = this.newFlashSwapDex(path.provider, partner)
         hopDexes[j] = dex
-        const flashSwapResult = dex.flash_swap(this, txb, path, false)
+        const flashSwapResult = dex.flash_swap(
+          this,
+          txb,
+          path,
+          false,
+          nextAmountArg,
+        )
+        nextAmountArg = flashSwapResult.payAmount
         returnCoins.unshift(flashSwapResult.targetCoin)
         receipts.unshift(flashSwapResult.flashReceipt)
       }
@@ -446,27 +457,54 @@ export class AggregatorClient {
       slippage,
     )
     const amount = byAmountIn ? amountIn : amountLimit
-    const buildFromCoinRes = buildInputCoin(
-      txb,
-      fromCoins,
-      BigInt(amount.toString()),
-      fromCoinType,
-    )
+    const amountBigInt = BigInt(amount.toString())
+    const deepFeeType = this.deepbookv3DeepFeeType()
+    const hasDeepFee =
+      byAmountIn &&
+      typeof payDeepFeeAmount === "number" &&
+      Number.isFinite(payDeepFeeAmount) &&
+      payDeepFeeAmount > 0
+    const deepFeeAmount = hasDeepFee ? BigInt(Math.ceil(payDeepFeeAmount!)) : BigInt(0)
+    const isFromDeep =
+      completionCoin(fromCoinType) === completionCoin(deepFeeType)
 
-    let deepCoin
-    if (byAmountIn && payDeepFeeAmount && payDeepFeeAmount > 0) {
-      const deepCoins = await this.getCoins(this.deepbookv3DeepFeeType())
-      deepCoin = buildInputCoin(
+    let inputCoinArg: TransactionObjectArgument
+    let deepCoin: TransactionObjectArgument | undefined
+
+    if (hasDeepFee && isFromDeep) {
+      const combinedRes = buildInputCoin(
         txb,
-        deepCoins,
-        BigInt(Math.ceil(payDeepFeeAmount)),
-        this.deepbookv3DeepFeeType(),
-      ).targetCoin
+        fromCoins,
+        amountBigInt + deepFeeAmount,
+        fromCoinType,
+      )
+      const [splitDeepFee] = txb.splitCoins(combinedRes.targetCoin, [
+        deepFeeAmount.toString(),
+      ])
+      inputCoinArg = combinedRes.targetCoin
+      deepCoin = splitDeepFee
+    } else {
+      const buildFromCoinRes = buildInputCoin(
+        txb,
+        fromCoins,
+        amountBigInt,
+        fromCoinType,
+      )
+      inputCoinArg = buildFromCoinRes.targetCoin
+      if (hasDeepFee) {
+        const deepCoins = await this.getCoins(deepFeeType, refreshAllCoins)
+        deepCoin = buildInputCoin(
+          txb,
+          deepCoins,
+          deepFeeAmount,
+          deepFeeType,
+        ).targetCoin
+      }
     }
 
     const targetCoin = await this.routerSwap({
       routers,
-      inputCoin: buildFromCoinRes.targetCoin,
+      inputCoin: inputCoinArg,
       slippage,
       byAmountIn,
       txb,
@@ -474,7 +512,12 @@ export class AggregatorClient {
       deepbookv3DeepFee: deepCoin,
     })
 
-    if (isMergeTragetCoin) {
+    const normTarget = completionCoin(targetCoinType)
+    const targetCoinAlreadyMutated =
+      normTarget === completionCoin(fromCoinType) ||
+      (hasDeepFee && normTarget === completionCoin(deepFeeType))
+
+    if (isMergeTragetCoin && !targetCoinAlreadyMutated) {
       const targetCoins = await this.getCoins(targetCoinType, refreshAllCoins)
       const targetCoinRes = buildInputCoin(
         txb,

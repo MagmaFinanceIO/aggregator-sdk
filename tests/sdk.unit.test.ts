@@ -7,6 +7,7 @@ import {
   AggregatorClient,
   AggregatorError,
   CalculateAmountLimitBN,
+  compareCoins,
   DEEPBOOKV2,
   DEEPBOOKV3,
   Env,
@@ -361,4 +362,104 @@ test("AggregatorError is thrown (not native AggregateError) on insufficient bala
       ),
   )
   assert.ok(TypesErrorCode.InvalidType === "InvalidType")
+})
+
+test("compareCoins orders proper prefixes and mixed-case hex addresses deterministically", () => {
+  const shortMod = "0x2::mod::USD"
+  const longMod = "0x2::mod::USDC"
+  assert.equal(compareCoins(shortMod, longMod), false)
+  assert.equal(compareCoins(longMod, shortMod), true)
+  assert.equal(compareCoins("0xAB::mod::A", "0xab::mod::A"), true)
+})
+
+test("expectOutputSwap chains downstream payAmount into upstream hop flash_swap", async () => {
+  const client = new AggregatorClient(undefined, SIGNER, {} as any, Env.Mainnet)
+  const txb = new Transaction()
+  const [coinIn] = txb.splitCoins(txb.gas, [2_000_000])
+  const MID = "0x0000000000000000000000000000000000000000000000000000000000000003::mid::MID"
+
+  await client.expectOutputSwap(txb, coinIn, [
+    {
+      amountIn: new BN("2000000"),
+      amountOut: new BN("500000"),
+      initialPrice: new Decimal(1),
+      path: [
+        {
+          id: POOL_A,
+          direction: true,
+          provider: MAGMA,
+          from: SUI,
+          target: MID,
+          feeRate: 0.0025,
+          amountIn: 2_000_000,
+          amountOut: 1_000_000,
+        },
+        {
+          id: POOL_B,
+          direction: true,
+          provider: MAGMA,
+          from: MID,
+          target: USDC,
+          feeRate: 0.0025,
+          amountIn: 1_000_000,
+          amountOut: 500_000,
+        },
+      ],
+    },
+  ])
+
+  const flashCalls = txb
+    .getData()
+    .commands.filter((c: any) => c.$kind === "MoveCall" && c.MoveCall.function === "flash_swap_a2b")
+  assert.equal(flashCalls.length, 2)
+  // Second flash_swap (upstream hop 0) must receive NestedResult (payAmount from hop 1), not a pure literal
+  const upstreamAmountArg = (flashCalls[1] as any).MoveCall.arguments[3]
+  assert.equal(upstreamAmountArg.$kind, "NestedResult")
+})
+
+test("fastRouterSwap avoids double-consuming DEEP coins when fromCoinType is DEEP and payDeepFeeAmount > 0", async () => {
+  const DEEP = "0xdeeb7a4662eec9f2f3def03fb937a663dddaa2e215b8078a284d026b7946c270::deep::DEEP"
+  const grpcClient = {
+    async listCoins() {
+      return {
+        objects: [
+          { objectId: POOL_A, balance: "600" },
+          { objectId: POOL_B, balance: "600" },
+        ],
+        cursor: null,
+        hasNextPage: false,
+      }
+    },
+  }
+  const client = new AggregatorClient(undefined, SIGNER, grpcClient, Env.Mainnet)
+  const txb = new Transaction()
+  await client.fastRouterSwap({
+    txb,
+    byAmountIn: true,
+    slippage: 0.01,
+    payDeepFeeAmount: 100,
+    routers: [
+      {
+        amountIn: new BN("1000"),
+        amountOut: new BN("500"),
+        initialPrice: new Decimal(1),
+        path: [
+          {
+            id: "0x0000000000000000000000000000000000000000000000000000000000000777",
+            direction: true,
+            provider: DEEPBOOKV3,
+            from: DEEP,
+            target: USDC,
+            feeRate: 0.001,
+            amountIn: 1000,
+            amountOut: 500,
+            extendedDetails: { deepbookv3DeepFee: 100 },
+          },
+        ],
+      },
+    ],
+  })
+  // Should only merge the two DEEP coins ONCE (never re-merging already consumed coins)
+  const mergeCommands = txb.getData().commands.filter((c: any) => c.$kind === "MergeCoins")
+  assert.equal(mergeCommands.length, 1)
 })

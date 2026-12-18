@@ -85,30 +85,47 @@ export async function swapInPools(
   }
 
   let tempBestAmount = byAmountIn ? ZERO : U64_MAX_BN
-  let tempIndex = 0
+  let tempIndex = -1
   for (let i = 0; i < valueData.length; i += 1) {
-    const parsed = valueData[i].parsedJson?.data ?? valueData[i].json?.data
-    if (!parsed || parsed.is_exceed) {
+    const parsed = valueData[i]?.parsedJson?.data ?? valueData[i]?.json?.data
+    if (!parsed) {
+      throw new AggregatorError(
+        "Simulate event missing parsed JSON payload (ensure @mysten/sui >= 2.6.0)",
+        TransactionErrorCode.SimulateEventError,
+      )
+    }
+    if (parsed.is_exceed) {
       continue
     }
 
     if (params.byAmountIn) {
       const amountOut = new BN(parsed.amount_out)
-      if (amountOut.gt(tempBestAmount)) {
+      if (tempIndex === -1 || amountOut.gt(tempBestAmount)) {
         tempIndex = i
         tempBestAmount = amountOut
       }
     } else {
       const amountIn = new BN(parsed.amount_in)
-      if (amountIn.lt(tempBestAmount)) {
+      if (tempIndex === -1 || amountIn.lt(tempBestAmount)) {
         tempIndex = i
         tempBestAmount = amountIn
       }
     }
   }
 
-  const event = valueData[tempIndex].parsedJson?.data ?? valueData[tempIndex].json?.data
-  const currentSqrtPrice = event.step_results[0].current_sqrt_price
+  if (tempIndex === -1) {
+    return {
+      isExceed: true,
+    }
+  }
+
+  const event = valueData[tempIndex]?.parsedJson?.data ?? valueData[tempIndex]?.json?.data
+  const currentSqrtPrice = event?.step_results?.[0]?.current_sqrt_price
+  if (!currentSqrtPrice) {
+    return {
+      isExceed: Boolean(event?.is_exceed ?? true),
+    }
+  }
 
   const [decimalA, decimalB] = await Promise.all([
     getCoinDecimals(client, coinA),

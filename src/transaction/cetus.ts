@@ -33,17 +33,18 @@ export class Cetus implements Dex {
     txb: Transaction,
     path: Path,
     by_amount_in: boolean,
+    amountArg?: TransactionArgument,
   ): CetusFlashSwapResult {
     const { direction, from, target } = path
     const [func, coinAType, coinBType] = direction
       ? ["flash_swap_a2b", from, target]
       : ["flash_swap_b2a", target, from]
-    let amount = by_amount_in ? path.amountIn : path.amountOut
+    const amount = by_amount_in ? path.amountIn : path.amountOut
     const args = [
       txb.object(this.globalConfig),
       txb.object(path.id),
       txb.object(this.partner),
-      txb.pure.u64(String(amount)),
+      amountArg ?? txb.pure.u64(String(amount)),
       txb.pure.bool(by_amount_in),
       txb.object(CLOCK_ADDRESS),
     ]
