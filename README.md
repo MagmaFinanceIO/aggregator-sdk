@@ -1,23 +1,34 @@
 # Install
 
-The SDK is published to npm registry. To use the SDK in your project, you can
+The SDK is published to npm registry. To use the SDK in your project:
 
 ```sh
-npm install @magmaprotocol/aggregator-sdk
+npm install @magmaprotocol/aggregator-sdk @mysten/sui
 ```
+
+Requires `@mysten/sui` `^2.16.3` (defaults to `SuiGrpcClient`).
 
 # Usage
 
-## 1. Init client with rpc and package config
+## 1. Init client with default Sui v2 gRPC client
 
 ```typescript
-const client = new AggregatorClient()
+import BN from "bn.js"
+import { Transaction } from "@mysten/sui/transactions"
+import { AggregatorClient, Env } from "@magmaprotocol/aggregator-sdk"
+
+const client = new AggregatorClient(
+  undefined,
+  signerAddress,
+  undefined,
+  Env.Mainnet,
+)
 ```
 
 ## 2. Get best router swap result from aggregator service
 
 ```typescript
-const amount = new BN(1000000)
+const amount = new BN(1_000_000)
 const from = "0x2::sui::SUI"
 const target =
   "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC"
@@ -30,28 +41,30 @@ const routerRes = await client.findRouters({
 })
 ```
 
-## 3. Confirm and do fast swap
+## 3. Simulate and execute fast swap
 
 ```typescript
 const routerTx = new Transaction()
 
-if (routerRes != null) {
+if (routerRes != null && routerRes.routes.length > 0) {
   await client.fastRouterSwap({
     routers: routerRes.routes,
-    byAmountIn,
+    byAmountIn: true,
     txb: routerTx,
     slippage: 0.01,
     isMergeTragetCoin: true,
     refreshAllCoins: true,
   })
 
-  let result = await client.devInspectTransactionBlock(routerTx, keypair)
+  const simResult = await client.devInspectTransactionBlock(routerTx)
+  const ok =
+    simResult?.$kind === "Transaction" &&
+    simResult.Transaction?.effects?.status?.success === true
 
-  if (result.effects.status.status === "success") {
-    console.log("Sim exec transaction success")
-    const result = await client.signAndExecuteTransaction(routerTx, keypair)
+  if (ok) {
+    const execResult = await client.signAndExecuteTransaction(routerTx, keypair)
+    console.log("execResult", execResult)
   }
-  console.log("result", result)
 }
 ```
 
@@ -59,30 +72,23 @@ if (routerRes != null) {
 
 ```typescript
 const routerTx = new Transaction()
-const byAmountIn = true;
 
-if (routerRes != null) {
+if (routerRes != null && routerRes.routes.length > 0) {
   const targetCoin = await client.routerSwap({
     routers: routerRes.routes,
-    byAmountIn,
+    byAmountIn: true,
     txb: routerTx,
     inputCoin,
     slippage: 0.01,
   })
 
-  // you can use this target coin object argument to build your ptb.
-  const client.transferOrDestoryCoin(
-      txb,
-      targetCoin,
-      targetCoinType
-  )
+  // You can compose targetCoin in further PTB commands, or transfer/destroy it:
+  client.transferOrDestoryCoin(routerTx, targetCoin, target)
 
-  let result = await client.devInspectTransactionBlock(routerTx, keypair)
-
-  if (result.effects.status.status === "success") {
-    console.log("Sim exec transaction success")
-    const result = await client.signAndExecuteTransaction(routerTx, keypair)
+  const simResult = await client.devInspectTransactionBlock(routerTx)
+  if (simResult?.$kind === "Transaction") {
+    const execResult = await client.signAndExecuteTransaction(routerTx, keypair)
+    console.log("execResult", execResult)
   }
-  console.log("result", result)
 }
 ```

@@ -20,7 +20,7 @@ export function completionCoin(s: string): string {
   if (hexStr.length > 64) {
     return s
   }
-  const paddedHexStr = hexStr.padStart(64, "0")
+  const paddedHexStr = hexStr.toLowerCase().padStart(64, "0")
   return `0x${paddedHexStr}${rest}`
 }
 
@@ -37,8 +37,7 @@ export function compareCoins(coinA: string, coinB: string): boolean {
     }
   }
 
-  // If both strings are the same length and all characters are equal
-  return true // or coinB, they are equal
+  return coinA.length >= coinB.length
 }
 
 export function mintZeroCoin(
