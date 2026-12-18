@@ -4,8 +4,10 @@ import BN from "bn.js"
 import Decimal from "decimal.js"
 import { Transaction } from "@mysten/sui/transactions"
 import {
+  AFTERMATH,
   AggregatorClient,
   AggregatorError,
+  AggregatorServerErrorCode,
   CalculateAmountLimitBN,
   compareCoins,
   DEEPBOOKV2,
@@ -672,4 +674,67 @@ test("parseRouterResponse accepts camelCase extended_details from magma_backend"
   assert.equal(parsed.totalDeepFee, 42)
   assert.equal(parsed.routes[0].path[0].extendedDetails?.afterSqrtPrice, "12345")
   assert.equal(parsed.routes[0].path[0].extendedDetails?.deepbookv3DeepFee, 42)
+  assert.equal(typeof parsed.routes[0].path[0].feeRate, "number")
+
+  const aftermathParsed = parseRouterResponse({
+    amount_in: "1000",
+    amount_out: "500",
+    routes: [
+      {
+        amount_in: "1000",
+        amount_out: "500",
+        initial_price: "0.5",
+        path: [
+          {
+            id: POOL_A,
+            direction: true,
+            provider: AFTERMATH,
+            from: SUI,
+            target: USDC,
+            fee_rate: "0.0025",
+            amount_in: "1000",
+            amount_out: "500",
+            extended_details: { aftermathPoolFlatness: 0 },
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(aftermathParsed.routes[0].path[0].version, "v2")
+  assert.equal(aftermathParsed.routes[0].path[0].feeRate, 0.0025)
+})
+
+test("getRouterResult classifies magma_backend HTTP 400 liquidity error and HTTP 404 no route", async () => {
+  const originalFetch = globalThis.fetch
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 400, msg: "liquidity is not enough", data: "None" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as any
+    const liqRes = await getRouterResult("https://example.com/api/router", {
+      from: SUI,
+      target: USDC,
+      amount: new BN("1000"),
+      byAmountIn: true,
+    })
+    assert.equal(liqRes?.insufficientLiquidity, true)
+    assert.equal(liqRes?.error?.code, AggregatorServerErrorCode.InsufficientLiquidity)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 404, msg: "No route found", data: "None" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      })) as any
+    const noRouteRes = await getRouterResult("https://example.com/api/router", {
+      from: SUI,
+      target: USDC,
+      amount: new BN("1000"),
+      byAmountIn: true,
+    })
+    assert.equal(noRouteRes?.insufficientLiquidity, false)
+    assert.equal(noRouteRes?.error?.code, AggregatorServerErrorCode.NoRouter)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })

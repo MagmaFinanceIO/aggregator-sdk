@@ -198,6 +198,7 @@ export async function simulateTransactionCompat(
     }
     return (client as any).simulateTransaction({
       transaction: txb,
+      checksEnabled: false,
       include: {
         effects: true,
         events: true,
