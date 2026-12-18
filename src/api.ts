@@ -1,5 +1,5 @@
 import BN from "bn.js"
-import Decimal from "decimal.js"
+import { Decimal } from "decimal.js"
 import { completionCoin } from "./utils/coin"
 import { ZERO } from "./const"
 import {
@@ -144,14 +144,14 @@ export async function getRouterResult(
   ) {
     return parseRouterResponse(data.data)
   }
-  const msg = typeof data.msg === "string" ? data.msg : ""
+  const msg = typeof data?.msg === "string" ? data.msg : ""
   const insufficientLiquidity =
     msg === "liquidity is not enough" ||
     msg.toLowerCase().includes("insufficient liquidity")
 
   const code = insufficientLiquidity
     ? AggregatorServerErrorCode.InsufficientLiquidity
-    : typeof data.code === "number" && data.code !== 0
+    : typeof data?.code === "number" && data.code !== 0
       ? data.code
       : AggregatorServerErrorCode.NoRouter
 

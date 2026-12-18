@@ -1,5 +1,5 @@
 import type { TransactionArgument } from "@mysten/sui/transactions"
-import Decimal from "decimal.js"
+import { Decimal } from "decimal.js"
 import { AggregatorError, TypesErrorCode } from "../errors"
 
 /**

@@ -240,7 +240,7 @@ export class CoinUtils {
 
   static sortByBalanceDes(coins: CoinAsset[]): CoinAsset[] {
     return coins.sort((a, b) =>
-      a.balance > b.balance ? -1 : a.balance < b.balance ? 0 : 1,
+      a.balance > b.balance ? -1 : a.balance < b.balance ? 1 : 0,
     )
   }
 

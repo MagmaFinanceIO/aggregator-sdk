@@ -1,4 +1,4 @@
-import Decimal from "decimal.js"
+import { Decimal } from "decimal.js"
 import {
   Transaction,
   TransactionArgument,
@@ -718,7 +718,9 @@ export function parseRouterResponse(data: any): RouterData {
   let totalDeepFee = BigInt(0)
   for (const route of data.routes ?? []) {
     for (const path of route.path ?? []) {
-      const fee = path.extended_details?.deepbookv3_deep_fee
+      const fee =
+        path.extended_details?.deepbookv3_deep_fee ??
+        path.extended_details?.deepbookv3DeepFee
       if (fee !== undefined && fee !== null && fee !== "") {
         const feeNum = Number(fee)
         if (Number.isFinite(feeNum) && feeNum > 0) {
@@ -752,15 +754,26 @@ export function parseRouterResponse(data: any): RouterData {
           ) {
             extendedDetails = {
               aftermathPoolFlatness:
-                path.extended_details?.aftermath_pool_flatness,
+                path.extended_details?.aftermath_pool_flatness ??
+                path.extended_details?.aftermathPoolFlatness,
               aftermathLpSupplyType:
-                path.extended_details?.aftermath_lp_supply_type,
-              turbosFeeType: path.extended_details?.turbos_fee_type,
-              afterSqrtPrice: path.extended_details?.after_sqrt_price,
-              deepbookv3DeepFee: path.extended_details?.deepbookv3_deep_fee,
+                path.extended_details?.aftermath_lp_supply_type ??
+                path.extended_details?.aftermathLpSupplyType,
+              turbosFeeType:
+                path.extended_details?.turbos_fee_type ??
+                path.extended_details?.turbosFeeType,
+              afterSqrtPrice:
+                path.extended_details?.after_sqrt_price ??
+                path.extended_details?.afterSqrtPrice,
+              deepbookv3DeepFee:
+                path.extended_details?.deepbookv3_deep_fee ??
+                path.extended_details?.deepbookv3DeepFee,
               scallopScoinTreasury:
-                path.extended_details?.scallop_scoin_treasury,
-              darkPoolProof: path.extended_details?.dark_pool_proof,
+                path.extended_details?.scallop_scoin_treasury ??
+                path.extended_details?.scallopScoinTreasury,
+              darkPoolProof:
+                path.extended_details?.dark_pool_proof ??
+                path.extended_details?.darkPoolProof,
             }
           }
 
