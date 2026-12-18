@@ -781,13 +781,19 @@ export function parseRouterResponse(data: any): RouterData {
             }
           }
 
+          const rawFeeRate = path.fee_rate ?? path.feeRate
+          const feeRateNum = Number(rawFeeRate)
+
           return {
             id: path.id,
             direction: path.direction,
             provider: path.provider,
             from: path.from,
             target: path.target,
-            feeRate: Number(path.fee_rate),
+            feeRate:
+              rawFeeRate != null && Number.isFinite(feeRateNum)
+                ? feeRateNum
+                : 0,
             amountIn: path.amount_in,
             amountOut: path.amount_out,
             extendedDetails,
