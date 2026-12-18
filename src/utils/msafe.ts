@@ -1,5 +1,5 @@
 import BN from "bn.js"
-import Decimal from "decimal.js"
+import { Decimal } from "decimal.js"
 
 export const dealWithFastRouterSwapParamsForMsafe = (data: any) => {
   const result = data.map((route: any) => {

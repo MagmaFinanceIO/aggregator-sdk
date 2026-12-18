@@ -3,7 +3,7 @@
 // `byAmountIn` means fixed amount in or out.
 
 import BN from "bn.js"
-import Decimal from "decimal.js"
+import { Decimal } from "decimal.js"
 
 const HighPrecisionDecimal = Decimal.clone({ precision: 40 })
 

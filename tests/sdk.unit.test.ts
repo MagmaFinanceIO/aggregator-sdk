@@ -606,7 +606,7 @@ test("expectInputSwap passes remaining deepbookv3DeepFee directly to final DEEPB
   assert.equal(cleanupCalls.length, 1) // only inputCoin cleanup
 })
 
-test("getRouterResult handles non-JSON HTTP 200 response gracefully", async () => {
+test("getRouterResult handles non-JSON and JSON null HTTP 200 responses gracefully", async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () =>
     new Response("<html>gateway error</html>", {
@@ -622,7 +622,54 @@ test("getRouterResult handles non-JSON HTTP 200 response gracefully", async () =
     })
     assert.ok(res?.error)
     assert.match(res.error.msg, /Invalid JSON/)
+
+    globalThis.fetch = (async () =>
+      new Response("null", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as any
+    const nullRes = await getRouterResult("https://example.com/api/router", {
+      from: SUI,
+      target: USDC,
+      amount: new BN("1000"),
+      byAmountIn: true,
+    })
+    assert.ok(nullRes?.error)
+    assert.equal(nullRes.routes.length, 0)
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test("parseRouterResponse accepts camelCase extended_details from magma_backend", () => {
+  const parsed = parseRouterResponse({
+    amount_in: "1000",
+    amount_out: "500",
+    routes: [
+      {
+        amount_in: "1000",
+        amount_out: "500",
+        initial_price: "0.5",
+        path: [
+          {
+            id: POOL_A,
+            direction: true,
+            provider: DEEPBOOKV3,
+            from: SUI,
+            target: USDC,
+            fee_rate: 0.001,
+            amount_in: "1000",
+            amount_out: "500",
+            extended_details: {
+              afterSqrtPrice: "12345",
+              deepbookv3DeepFee: 42,
+            },
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(parsed.totalDeepFee, 42)
+  assert.equal(parsed.routes[0].path[0].extendedDetails?.afterSqrtPrice, "12345")
+  assert.equal(parsed.routes[0].path[0].extendedDetails?.deepbookv3DeepFee, 42)
 })
