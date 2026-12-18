@@ -105,15 +105,23 @@ export async function getRouterResult(
     } catch {
       // ignore non-JSON error body
     }
-    const errCode =
-      response.status === 400
-        ? AggregatorServerErrorCode.NumberTooLarge
-        : response.status
+    const lowerMsg = serverMsg.toLowerCase()
+    const insufficientLiquidity =
+      serverMsg === "liquidity is not enough" ||
+      lowerMsg.includes("insufficient liquidity")
+    const noRoute = response.status === 404 || lowerMsg.includes("no route")
+    const errCode = insufficientLiquidity
+      ? AggregatorServerErrorCode.InsufficientLiquidity
+      : noRoute
+        ? AggregatorServerErrorCode.NoRouter
+        : response.status === 400
+          ? AggregatorServerErrorCode.NumberTooLarge
+          : response.status
     return {
       amountIn: ZERO,
       amountOut: ZERO,
       routes: [],
-      insufficientLiquidity: false,
+      insufficientLiquidity,
       error: {
         code: errCode,
         msg: serverMsg,

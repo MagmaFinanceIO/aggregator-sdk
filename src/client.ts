@@ -739,8 +739,12 @@ export function parseRouterResponse(data: any): RouterData {
         path: (route.path ?? []).map((path: any) => {
           let version
           if (path.provider === AFTERMATH && path.extended_details) {
-            version =
-              path.extended_details.aftermath_pool_flatness === 0 ? "v2" : "v3"
+            const flatness =
+              path.extended_details.aftermath_pool_flatness ??
+              path.extended_details.aftermathPoolFlatness
+            if (flatness !== undefined) {
+              version = flatness === 0 ? "v2" : "v3"
+            }
           }
 
           let extendedDetails
@@ -783,7 +787,7 @@ export function parseRouterResponse(data: any): RouterData {
             provider: path.provider,
             from: path.from,
             target: path.target,
-            feeRate: path.fee_rate,
+            feeRate: Number(path.fee_rate),
             amountIn: path.amount_in,
             amountOut: path.amount_out,
             extendedDetails,

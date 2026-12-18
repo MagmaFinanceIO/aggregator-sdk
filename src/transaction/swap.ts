@@ -156,7 +156,7 @@ export async function swapInPools(
             provider: "CETUS",
             from: fromCoin,
             target: targetCoin,
-            feeRate: event.fee_rate,
+            feeRate: Number(event.fee_rate),
             amountIn: event.amount_in,
             amountOut: event.amount_out,
             extendedDetails: {
