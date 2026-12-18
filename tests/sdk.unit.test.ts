@@ -702,6 +702,30 @@ test("parseRouterResponse accepts camelCase extended_details from magma_backend"
   })
   assert.equal(aftermathParsed.routes[0].path[0].version, "v2")
   assert.equal(aftermathParsed.routes[0].path[0].feeRate, 0.0025)
+
+  const missingFeeParsed = parseRouterResponse({
+    amount_in: "1000",
+    amount_out: "500",
+    routes: [
+      {
+        amount_in: "1000",
+        amount_out: "500",
+        initial_price: "0.5",
+        path: [
+          {
+            id: POOL_A,
+            direction: true,
+            provider: MAGMA,
+            from: SUI,
+            target: USDC,
+            amount_in: "1000",
+            amount_out: "500",
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(missingFeeParsed.routes[0].path[0].feeRate, 0)
 })
 
 test("getRouterResult classifies magma_backend HTTP 400 liquidity error and HTTP 404 no route", async () => {
