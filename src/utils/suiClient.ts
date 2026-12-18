@@ -108,7 +108,7 @@ export async function fetchAllCoins(
           balance: BigInt(coin.balance),
         })
       }
-      if (!res.hasNextPage || !res.nextCursor) {
+      if (res.hasNextPage === false || !res.nextCursor || res.nextCursor === cursor) {
         break
       }
       cursor = res.nextCursor
@@ -159,7 +159,7 @@ export async function findFirstOwnedObjectByType(
           if (objectId) return objectId
         }
       }
-      if (!res?.hasNextPage || !res?.nextCursor) {
+      if (res?.hasNextPage === false || !res?.nextCursor || res.nextCursor === cursor) {
         break
       }
       cursor = res.nextCursor
